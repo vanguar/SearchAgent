@@ -33,9 +33,15 @@ class SourceMergeService:
             for snapshot in existing_canonicals
         }
         merge_decisions: list[SourceMergeDecision] = []
+        # Снимок группы меняется только при добавлении записи в эту группу, поэтому
+        # пересобирать снимки всех групп на каждую запись незачем.
+        snapshots: dict[str, CanonicalVacancySnapshot] = {}
 
         for record in records:
-            candidate_snapshots = tuple(group.to_snapshot() for group in groups_by_key.values())
+            candidate_snapshots = tuple(
+                snapshots.get(key) or snapshots.setdefault(key, group.to_snapshot())
+                for key, group in groups_by_key.items()
+            )
             duplicate_candidate = self.deduper.find_duplicate_candidate(record, candidate_snapshots)
 
             if duplicate_candidate is None:
@@ -44,6 +50,7 @@ class SourceMergeService:
                     # Same title/company/city can still describe distinct employer job IDs.
                     canonical_key = combine_hash_parts(canonical_key, record.content_fingerprint, record.source_record_key)
                 groups_by_key[canonical_key] = _MutableCanonicalGroup.from_record(record, canonical_key=canonical_key)
+                snapshots.pop(canonical_key, None)
                 merge_decisions.append(
                     SourceMergeDecision(
                         source_record_key=record.source_record_key,
@@ -57,6 +64,7 @@ class SourceMergeService:
             target_group = groups_by_key[duplicate_candidate.canonical_key]
             action = "merge_existing" if target_group.is_seeded and not target_group.source_records else "merge"
             target_group.add_record(record)
+            snapshots.pop(duplicate_candidate.canonical_key, None)
             merge_decisions.append(
                 SourceMergeDecision(
                     source_record_key=record.source_record_key,

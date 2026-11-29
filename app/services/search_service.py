@@ -103,11 +103,43 @@ _MAX_ENRICH_WORKERS = 8
 _DISPLAYED_BUCKETS: frozenset[SearchBucket] = frozenset({"hot", "maybe"})
 
 
+# Лимит запросов на прогон по умолчанию. Рассчитан на короткий план: несколько
+# терминов по нескольким городам.
+_DEFAULT_MAX_TOTAL_REQUESTS = 48
+_DEFAULT_MAX_REQUESTS_PER_SOURCE = 24
+# Сколько страниц в среднем закладывается на один запрос плана «термин × город».
+_PLANNED_PAGES_PER_LEG = 2
+
+
+def _plan_fetch_limits(*, city_count: int, explicit_term_count: int, source_count: int) -> tuple[int, int]:
+    """Лимиты (на прогон, на источник), при которых явный план проходит целиком.
+
+    План профиля — каждый термин по каждому городу — выполняется полностью, это
+    решение пользователя. Фиксированные 48 запросов при двенадцати городах
+    кончались на первом же термине и молча обрывали план. Защиту от блокировок
+    обеспечивает не этот лимит, а отключение источника после 403/429.
+    """
+    legs = max(1, city_count) * (1 + explicit_term_count)
+    per_source = max(_DEFAULT_MAX_REQUESTS_PER_SOURCE, legs * _PLANNED_PAGES_PER_LEG)
+    total = max(_DEFAULT_MAX_TOTAL_REQUESTS, per_source * max(1, source_count))
+    return total, per_source
+
+
 class _FetchBudget:
     """Per-run request bound and circuit breaker, shared by fallback attempts."""
 
-    def __init__(self, *, vehicle_diversity: bool = False, diversity_queries: tuple[str, ...] = (), first_page_only: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        vehicle_diversity: bool = False,
+        diversity_queries: tuple[str, ...] = (),
+        first_page_only: bool = False,
+        max_total: int = _DEFAULT_MAX_TOTAL_REQUESTS,
+        max_per_source: int = _DEFAULT_MAX_REQUESTS_PER_SOURCE,
+    ) -> None:
         self._lock = threading.Lock()
+        self._max_total = max_total
+        self._max_per_source = max_per_source
         self._total = 0
         self._counts: Counter[str] = Counter()
         self._blocked: set[str] = set()
@@ -140,7 +172,11 @@ class _FetchBudget:
 
     def consume(self, source_id: str) -> bool:
         with self._lock:
-            if source_id in self._blocked or self._total >= 48 or self._counts[source_id] >= 24:
+            if (
+                source_id in self._blocked
+                or self._total >= self._max_total
+                or self._counts[source_id] >= self._max_per_source
+            ):
                 return False
             self._total += 1
             self._counts[source_id] += 1
@@ -150,10 +186,14 @@ class _FetchBudget:
         with self._lock:
             self._blocked.add(source_id)
 
+    def used(self) -> int:
+        with self._lock:
+            return self._total
+
     def has_capacity(self, source_ids: Sequence[str]) -> bool:
         with self._lock:
-            return self._total < 48 and any(
-                source_id not in self._blocked and self._counts[source_id] < 24
+            return self._total < self._max_total and any(
+                source_id not in self._blocked and self._counts[source_id] < self._max_per_source
                 for source_id in source_ids
             )
 
@@ -185,6 +225,8 @@ class SearchService:
         self.profile_resolver = profile_resolver or DatabaseSearchProfileResolver()
         self._llm_client = llm_client
         self._memory_service = RelevanceMemoryService()
+        # Разбор вакансии на время одного прогона (см. _inspect). None вне прогона.
+        self._inspection_cache: dict[tuple[object, ...], VacancySignalSnapshot] | None = None
         # Глубина выдачи источника. Читается из настроек, чтобы менять её можно было
         # не правя код; max_pages=1 полностью сохраняет прежнее поведение.
         self._max_pages = max(1, (settings or Settings()).search_max_pages)
@@ -331,7 +373,7 @@ class SearchService:
         # анализа: признаки должны опираться на текст конкретной вакансии.
         analysis_groups = strip_employer_boilerplate(processed.canonical_groups)
         analysis_signals = mark_staffing_agencies(
-            analysis_groups, [inspect_vacancy(canonical, resolved_profile) for canonical in analysis_groups]
+            analysis_groups, [self._inspect(canonical, resolved_profile) for canonical in analysis_groups]
         )
         for canonical, signals in zip(analysis_groups, analysis_signals, strict=True):
             filter_result = self.filter_engine.evaluate(
@@ -418,6 +460,7 @@ class SearchService:
     ) -> SearchRunResult:
         """Run explicit terms and optional expansion; merge results with attempt metadata."""
         run_started = time.perf_counter()
+        self._inspection_cache = {}
         # Города заказа: поле формы читается один раз, дальше и веер, и фильтр,
         # и разбивка выдачи опираются на один и тот же разобранный список.
         search_cities = parse_search_cities(search_input.location)
@@ -530,10 +573,23 @@ class SearchService:
             vehicle_min_legs = len(queries) + (2 if light_transport else 1) * (len(cities) - 1)
             fallback_keywords = tuple(query for query, _ in legs[1:])
             vehicle_locations = iter(city for _, city in legs)
+        # Автологистика ходит по собственному короткому маршруту запросов и
+        # откалибрована под прежний лимит; остальные прогоны получают лимит по плану.
+        max_total, max_per_source = (
+            (_DEFAULT_MAX_TOTAL_REQUESTS, _DEFAULT_MAX_REQUESTS_PER_SOURCE)
+            if vehicle_diversity
+            else _plan_fetch_limits(
+                city_count=len(search_cities),
+                explicit_term_count=len(profile_terms),
+                source_count=len(resolved_source_ids),
+            )
+        )
         fetch_budget = _FetchBudget(
             vehicle_diversity=vehicle_diversity,
             diversity_queries=queries if vehicle_diversity and light_transport else (),
             first_page_only=resolved_profile.strict_match_mode != "off",
+            max_total=max_total,
+            max_per_source=max_per_source,
         )
 
         def _merge_attempts(results: list[SearchRunResult]) -> SearchRunResult:
@@ -700,7 +756,12 @@ class SearchService:
                 break
             # The user's complete plan runs first. Only generated expansion is
             # optional, and sufficiency uses the accumulated deduplicated evidence.
-            if kw.strip().casefold() not in explicit_keywords and _is_enough(accumulated):
+            if kw.strip().casefold() not in explicit_keywords and (
+                _is_enough(accumulated)
+                # Запас лимита по плану — для терминов пользователя; автоматическое
+                # расширение живёт в прежних рамках.
+                or fetch_budget.used() >= _DEFAULT_MAX_TOTAL_REQUESTS
+            ):
                 break
             if not fetch_budget.has_capacity(resolved_source_ids):
                 break
@@ -847,6 +908,23 @@ class SearchService:
             unresolved_cities=tuple(city for city in search_cities if not is_german_city_name(city)),
         )
 
+    def _inspect(self, canonical: CanonicalVacancyGroup, profile: SearchProfileContext) -> VacancySignalSnapshot:
+        """inspect_vacancy с памятью на время прогона.
+
+        Накопленная выдача пересобирается после каждого термина и каждого города, и
+        без памяти одни и те же группы разбирались регулярками заново: при двенадцати
+        городах это минуты на каждый шаг. Ключ — профиль и всё содержимое группы,
+        поэтому изменившаяся группа (новая запись, другой текст) разбирается заново.
+        """
+        cache = self._inspection_cache
+        if cache is None:
+            return inspect_vacancy(canonical, profile)
+        key = (profile, _group_content_key(canonical))
+        signals = cache.get(key)
+        if signals is None:
+            signals = cache[key] = inspect_vacancy(canonical, profile)
+        return signals
+
     def _merge_and_rescore_attempts(
         self,
         results: list[SearchRunResult],
@@ -880,7 +958,7 @@ class SearchService:
         groups = strip_employer_boilerplate(SourceMergeService().merge_records(records).canonical_groups)
         items: list[SearchResultItem] = []
         hidden: list[HiddenFilteredItem] = []
-        group_signals = mark_staffing_agencies(groups, [inspect_vacancy(group, profile) for group in groups])
+        group_signals = mark_staffing_agencies(groups, [self._inspect(group, profile) for group in groups])
         for group, signals in zip(groups, group_signals, strict=True):
             verdict = self.filter_engine.evaluate(group, profile, signals=signals, search_mode=search_mode)
             if verdict.hard_reject:
@@ -1319,7 +1397,7 @@ class SearchService:
         """
         primary_record = _pick_primary_record(canonical)
         if signals is None:
-            signals = inspect_vacancy(canonical, profile)
+            signals = self._inspect(canonical, profile)
         if filter_result is None:
             filter_result = self.filter_engine.evaluate(
                 canonical, profile, signals=signals, search_mode=search_mode
@@ -1590,6 +1668,23 @@ def _with_run_geography(
         # профильный. Ноль означает «строго в перечисленных городах».
         search_radius_km=(
             search_input.radius_km if search_input.radius_km is not None else profile.search_radius_km
+        ),
+    )
+
+
+def _group_content_key(canonical: CanonicalVacancyGroup) -> tuple[object, ...]:
+    return (
+        canonical.canonical_key,
+        canonical.normalized_title,
+        canonical.company_name,
+        canonical.location_text,
+        canonical.city,
+        canonical.country_code,
+        canonical.posted_date,
+        canonical.language_signals,
+        tuple(
+            (record.source_record_key, record.content_fingerprint, record.body_text, record.description_complete)
+            for record in canonical.source_records
         ),
     )
 

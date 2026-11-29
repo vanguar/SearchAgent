@@ -486,8 +486,11 @@ def test_driver_b_fernverkehr_direct_few_stops_ranks_above_local_delivery() -> N
 
     assert priority_score > local_score
     assert priority_bucket == "hot"
-    assert local_bucket == "maybe"
+    # Местная развозка профилю дальних рейсов не подходит: в «нерелевантные»,
+    # но без жёсткого скрытия — человек видит её в своём разделе.
+    assert local_bucket == "rejected"
     assert local_rejected is False
+    assert "long_haul_route_missing" in local_negatives
     assert {
         "driver_long_distance",
         "driver_direct_runs",
@@ -521,7 +524,7 @@ def test_driver_b_long_distance_few_stops_ranks_above_local_class_b() -> None:
 def test_driver_b_mass_parcel_stops_receive_substantial_soft_penalty() -> None:
     regular_score, _, _, _, _ = _score_driver_b(
         "Fahrer Klasse B",
-        "Warenbeförderung.",
+        "Deutschlandweite Touren mit Warenbeförderung.",
     )
     mass_score, mass_bucket, _, mass_negatives, hard_reject = _score_driver_b(
         "Fahrer Klasse B",
@@ -892,3 +895,37 @@ def test_route_bonuses_still_apply_to_a_real_driving_vacancy() -> None:
     )
 
     assert any(hit.code.startswith("driver_") for hit in result.positive_hits)
+
+
+def test_long_haul_profile_sends_local_delivery_titles_to_irrelevant() -> None:
+    for title in (
+        "Lieferfahrer:in & Restaurant-Mitarbeiter:in in Neubrandenburg",
+        "Beifahrer (m/w/d) für die Getränkeauslieferung",
+        "Kurierfahrer für Pakete auf Minijob-Basis",
+        "Transporterfahrer im Nahverkehr (m/w/d)",
+    ):
+        _, bucket, _, negatives, hard_reject = _score_driver_b(title, "")
+
+        assert bucket == "rejected", title
+        assert hard_reject is False
+        assert "long_haul_route_missing" in negatives
+
+
+def test_long_haul_profile_keeps_overnight_and_vehicle_transfer_jobs() -> None:
+    _, overnight_bucket, overnight_hits, _, _ = _score_driver_b(
+        "Fahrer (m/w/d) Klasse B",
+        "Touren durch ganz Deutschland mit Übernachtung im Hotel, Spesen werden gezahlt.",
+    )
+    _, transfer_bucket, _, transfer_negatives, _ = _score_driver_b("Fahrer Fahrzeugüberführung (m/w/d)", "")
+
+    assert overnight_bucket == "hot"
+    assert "driver_overnight_trips" in overnight_hits
+    assert "long_haul_route_missing" not in transfer_negatives
+    assert "long_haul_route_unconfirmed" not in transfer_negatives
+
+
+def test_long_haul_profile_reviews_a_bare_title_without_description() -> None:
+    _, bucket, _, negatives, _ = _score_driver_b("Fahrer (m/w/d)", "")
+
+    assert bucket == "maybe"
+    assert "long_haul_route_unconfirmed" in negatives

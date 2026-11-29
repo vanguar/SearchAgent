@@ -147,3 +147,19 @@ def test_unrecognized_location_answers_unknown_not_no(location: str) -> None:
     её выбрасывать.
     """
     assert location_matches_city(location, "Berlin") is None
+
+
+def test_parenthetical_official_name_is_its_own_city_not_a_namesake() -> None:
+    """«Frankfurt (Oder)» — не Франкфурт-на-Майне, «Fürstenberg (Havel)» — не Везер."""
+    assert canonical_city("Frankfurt (Oder)") == "frankfurt oder"
+    assert canonical_city("15230 Frankfurt (Oder)") == "frankfurt oder"
+    assert _km("Neustrelitz", "Frankfurt (Oder)") == pytest.approx(150, abs=15)
+    assert _km("Neustrelitz", "Fürstenberg (Havel)") == pytest.approx(21, abs=5)
+    assert location_matches_city("Frankfurt (Oder)", "Frankfurt am Main") is False
+    assert location_matches_city("Fürstenberg (Havel), Brandenburg", "Fürstenberg/Havel") is True
+    assert location_matches_city("Fürstenberg", "Fürstenberg/Havel") is False
+
+
+def test_office_note_in_parentheses_still_belongs_to_the_city() -> None:
+    assert canonical_city("Berlin (Zentrale)") == "berlin"
+    assert canonical_city("Halle (Saale)") == "halle"

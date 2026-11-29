@@ -51,12 +51,15 @@ def test_strict_mixed_search_reaches_driver_and_other_roles_in_all_four_cities()
         search_input=SourceSearchInput(query=QUERIES[0], location=", ".join(CITIES), radius_km=0, page_size=1),
         source_ids=("ba", "careerjet", "adzuna"), profile_id=11,
     )
+    # Весь план пользователя — и основные, и дополнительные термины — доходит до
+    # каждого города; автоматическое расширение сверх плана не добавляет запросов.
+    planned = (*QUERIES, *PROFILE.additional_search_terms)
     for adapter in adapters:
         assert {call.page for call in adapter.calls} == {1}
-        assert {call.query for call in adapter.calls} >= set(QUERIES)
-        for query in QUERIES:
+        assert {call.query for call in adapter.calls} == set(planned)
+        for query in planned:
             assert {c.location for c in adapter.calls if c.query == query} == set(CITIES)
-    assert sum(len(adapter.calls) for adapter in adapters) <= 48
+    assert sum(len(adapter.calls) for adapter in adapters) == len(planned) * len(CITIES) * len(adapters)
 
 
 def test_ordinary_profile_retains_configured_pagination():

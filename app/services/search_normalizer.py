@@ -10,7 +10,7 @@ import re
 from collections.abc import Sequence
 from functools import lru_cache
 
-from app.services.geo_distance import canonical_city, is_known_place, place_weight
+from app.services.geo_distance import canonical_city, is_exact_place_name, is_known_place, place_weight
 
 # Названия городов на русском, украинском и английском → официальное немецкое
 # написание. Словарь покрывает крупные города и населённые пункты Мекленбурга;
@@ -407,7 +407,7 @@ def parse_search_cities(location: str | None) -> tuple[str, ...]:
     # Один и тот же город человек может написать дважды и по-разному
     # («Берлин, Berlin»). Сравниваем по канону, а показываем как написано.
     seen: set[str] = set()
-    for part in _LOCATION_LIST_SPLIT_RE.split(location):
+    for part in _split_location_list(location):
         part = part.strip()
         if not part or is_country_wide_location(part) or is_remote_worldwide_location([part]):
             continue
@@ -421,8 +421,24 @@ def parse_search_cities(location: str | None) -> tuple[str, ...]:
     return tuple(cities)
 
 
-# Человек разделяет города запятой, реже — точкой с запятой или слешем.
-_LOCATION_LIST_SPLIT_RE = re.compile(r"[,;|/\n]+")
+def _split_location_list(location: str) -> tuple[str, ...]:
+    """Части списка городов. Слеш делит список, если только он не часть названия.
+
+    «Fürstenberg/Havel» — официальное имя одного города; разрезанное по слешу,
+    оно давало два запроса: «Fürstenberg» (тёзку в 300 км) и «Havel» (реку).
+    """
+    parts: list[str] = []
+    for chunk in _LOCATION_LIST_SPLIT_RE.split(location):
+        if "/" in chunk and is_exact_place_name(chunk.strip()):
+            parts.append(chunk)
+        else:
+            parts.extend(chunk.split("/"))
+    return tuple(parts)
+
+
+# Человек разделяет города запятой, реже — точкой с запятой или слешем
+# (слеш разбирает _split_location_list).
+_LOCATION_LIST_SPLIT_RE = re.compile(r"[,;|\n]+")
 
 
 _REMOTE_WORLDWIDE_TOKENS: tuple[str, ...] = (

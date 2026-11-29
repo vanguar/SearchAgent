@@ -41,6 +41,8 @@ _HEAVY_VEHICLE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("Schwertransport", re.compile(r"\bschwertransport\w*\b")),
     ("Fahrmischer", re.compile(r"\b(?:fahrmischer|betonfahrmischer)\w*\b")),
     ("Betonmischer", re.compile(r"\bbetonmisch(?:er|fahrzeug)\w*\b")),
+    # Автобетононасос стоит на шасси грузовика: категория B к нему не подходит.
+    ("Betonpumpe", re.compile(r"\bbetonpump\w*\b")),
     ("Kipper", re.compile(r"\b(?:kipper(?:fahrer)?|kippsattel|kippsilo|muldenkipper)\w*\b")),
     (
         "Silofahrzeug",

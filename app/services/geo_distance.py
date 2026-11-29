@@ -392,6 +392,8 @@ def canonical_city(city: str | None) -> str | None:
     normalized = _normalize_city(city)
     if not normalized:
         return None
+    if city and _qualified_city_name(city) is not None:
+        return normalized
     normalized = _CITY_EXONYMS.get(normalized, normalized)
     district_parent = _CITY_DISTRICT_PARENTS.get(normalized)
     if district_parent is not None:
@@ -412,6 +414,16 @@ def is_known_place(name: str | None) -> bool:
         return False
     _, place_table, _ = _geo_tables()
     return normalized in place_table
+
+
+def is_exact_place_name(name: str | None) -> bool:
+    """Есть ли в справочнике место ровно с таким названием.
+
+    В отличие от is_known_place(), районы и составные «Город-Район» к городу не
+    сводятся: «Berlin/Rostock» — это два города, а не берлинский район.
+    """
+    folded = _ascii_fold(name or "")
+    return bool(folded) and folded in _geo_tables()[1]
 
 
 def place_weight(name: str | None) -> int:
@@ -620,10 +632,32 @@ def _ascii_fold(text: str) -> str:
 def _normalize_city(city: str | None) -> str:
     if not city:
         return ""
+    # "Frankfurt (Oder)", "Fürstenberg (Havel)" — уточнение в скобках входит в
+    # официальное название и отличает город от тёзки: без него Франкфурт-на-Одере
+    # становился Франкфуртом-на-Майне в 470 км. Оно сохраняется, только когда
+    # такое полное название есть в справочнике.
+    qualified = _qualified_city_name(city)
+    if qualified is not None:
+        return qualified
     # "Berlin (Zentrale)", "München (Homeoffice)", "Rostock (Hauptsitz)" — уточнение
     # в скобках относится к офису, а не к городу. Без его отсечения Берлин в 182 км
     # от места поиска не опознавался и проходил мимо радиуса.
-    normalized = _ascii_fold(_CITY_PARENTHETICAL_RE.sub(" ", city))
+    return _strip_city_noise(_ascii_fold(_CITY_PARENTHETICAL_RE.sub(" ", city)))
+
+
+def _qualified_city_name(city: str) -> str | None:
+    """Официальное название с уточнением в скобках, если оно есть в справочнике.
+
+    Такое название — самостоятельный город, а не район: «Frankfurt (Oder)» нельзя
+    сводить к «Frankfurt», как «Berlin Kreuzberg» сводится к Берлину.
+    """
+    if not _CITY_PARENTHETICAL_RE.search(city):
+        return None
+    qualified = _strip_city_noise(_ascii_fold(city.replace("(", " ").replace(")", " ")))
+    return qualified if qualified and qualified in _geo_tables()[1] else None
+
+
+def _strip_city_noise(normalized: str) -> str:
     if not normalized:
         return ""
     normalized = _CITY_NOISE_PREFIX_RE.sub("", normalized)
@@ -665,7 +699,8 @@ def _city_candidates(city: str | None) -> tuple[str, ...]:
     # отдельной записью, поэтому без этого варианта вакансия в Кройцберге
     # выглядела вакансией другого города и отклонялась при поиске по Берлину.
     # Вариант добавляется ПОСЛЕДНИМ: точное название всегда важнее.
-    add(_parent_city_head(normalized) or "")
+    if _qualified_city_name(city) is None:
+        add(_parent_city_head(normalized) or "")
     return tuple(candidates)
 
 

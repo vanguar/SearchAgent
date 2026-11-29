@@ -98,3 +98,9 @@ def test_search_terms_are_split_and_deduplicated() -> None:
         {"search_query_terms": "Fahrzeugüberführer, Überführungsfahrer; fahrzeugüberführer"}
     )
     assert fields.search_query_terms == ("Fahrzeugüberführer", "Überführungsfahrer")
+
+
+def test_decimal_comma_does_not_split_a_search_term() -> None:
+    fields = parse_profile_form({"search_query_terms": "Fahrer bis 3,5 t, Sprinterfahrer; Fahrer 3,5t"})
+
+    assert fields.search_query_terms == ("Fahrer bis 3,5 t", "Sprinterfahrer", "Fahrer 3,5t")

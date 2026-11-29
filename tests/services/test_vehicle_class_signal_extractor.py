@@ -7,6 +7,7 @@ def test_extracts_heavy_vehicle_signals() -> None:
         ("LKW Fahrer im Fernverkehr", "LKW"),
         ("Fahrmischerfahrer", "Fahrmischer"),
         ("Fahrer Betonmischer", "Betonmischer"),
+        ("Betonpumpenfahrer (m/w/d)", "Betonpumpe"),
         ("Kipperfahrer", "Kipper"),
         ("Fahrer für Kippsattel", "Kipper"),
         ("Kraftfahrer Silofahrzeug", "Silofahrzeug"),

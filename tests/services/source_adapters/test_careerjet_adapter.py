@@ -159,6 +159,18 @@ def test_careerjet_adapter_retries_countrywide_when_location_is_not_recognized()
     assert "radius" not in transport.calls[1]["params"]
 
 
+def test_careerjet_adapter_skips_unknown_city_in_a_strict_city_search() -> None:
+    """Строгий поиск по городу: выдача по всей стране была бы только ложными совпадениями."""
+    transport = GetFixtureTransport({"type": "LOCATIONS", "message": "not found"})
+    adapter = CareerjetAdapter(settings=_ENABLED_SETTINGS, http_transport=transport)
+
+    response = adapter.search(SourceSearchInput(query="Fahrer", location="Löwenberger Land", radius_km=0))
+
+    assert len(transport.calls) == 1
+    assert response.records == ()
+    assert any("по нему этот источник пропущен" in warning for warning in response.warnings)
+
+
 def test_careerjet_adapter_does_not_retry_when_countrywide_itself_returns_locations() -> None:
     transport = GetFixtureTransport({"type": "LOCATIONS", "message": "ambiguous"})
     adapter = CareerjetAdapter(settings=_ENABLED_SETTINGS, http_transport=transport)

@@ -328,3 +328,12 @@ def test_parser_exclusion_priority_removes_overlap_with_desired() -> None:
 
     # "Склад" appears in positive context first, then negative → excluded wins
     assert "Склад" not in draft.desired_roles
+
+
+def test_long_haul_role_turns_on_route_rules_without_the_legacy_role_name() -> None:
+    from app.services.profile_parser import is_long_haul_driver_profile
+
+    assert is_long_haul_driver_profile(("Fahrer Klasse B Fernverkehr", "Fahrzeugüberführer"), ())
+    assert is_long_haul_driver_profile(("Driver B – Fernverkehr",), ())
+    assert not is_long_haul_driver_profile(("Доставка", "Курьер", "Водитель"), ())
+    assert not is_long_haul_driver_profile(("Transporter / Sprinter Klasse B",), ("Sprinterfahrer",))

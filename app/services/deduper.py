@@ -28,6 +28,11 @@ class VacancyDeduper:
     ) -> DuplicateCandidate | None:
         best_candidate: DuplicateCandidate | None = None
         for candidate in candidates:
+            # Дешёвый отсев до полного сравнения текстов: каждое правило склейки
+            # требует, чтобы работодатель совпал. Без этого прогон по двенадцати
+            # городам сравнивал сотни тысяч пар и шёл десятки минут.
+            if not _employers_may_match(record.normalized_company, candidate.normalized_company):
+                continue
             evaluation = self.evaluate(record, candidate)
             if not evaluation.is_duplicate:
                 continue
@@ -280,6 +285,7 @@ _COMPANY_BRANCH_TOKENS: frozenset[str] = frozenset({
 })
 
 
+@lru_cache(maxsize=8192)
 def _company_core(normalized_company: str | None) -> str:
     """Название фирмы без хвоста филиала.
 
@@ -298,6 +304,15 @@ def _company_core(normalized_company: str | None) -> str:
             continue
         break
     return " ".join(tokens)
+
+
+def _employers_may_match(left: str | None, right: str | None) -> bool:
+    """Работодатели совпадают хотя бы по одному из признаков, на которых стоит склейка."""
+    return (
+        _companies_match(left, right)
+        or _employers_match(left, right)
+        or _agency_names_match(left, right)
+    )
 
 
 def _companies_match(left: str | None, right: str | None) -> bool:

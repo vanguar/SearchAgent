@@ -503,6 +503,11 @@
             "code": "commute_distance",
             "label_ru": "260 км от дома — реально только с переездом",
             "weight": -8
+          },
+          {
+            "code": "long_haul_route_unconfirmed",
+            "label_ru": "дальние рейсы не подтверждены — проверьте маршрут в оригинале",
+            "weight": 0
           }
         ]
       }

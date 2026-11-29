@@ -20,7 +20,9 @@ from app.services.employment_signal_extractor import EMPLOYMENT_TYPE_LABELS_RU, 
 from app.services.strict_match_policy import validate_strict_match_mode
 
 # Разделители, которыми человек перечисляет несколько значений в одном поле.
-_LIST_SPLIT_RE = re.compile(r"[,;\n]+")
+# Запятая между цифрами — десятичная («Fahrer bis 3,5 t»), а не разделитель:
+# иначе в поиск уходили обрывки «Fahrer bis 3» и «5 t».
+_LIST_SPLIT_RE = re.compile(r"(?:[;\n]|,(?!\d)|(?<!\d),)+")
 
 # Категории водительских прав, которые предлагает форма. Пустое значение —
 # «не указано»; оно НЕ равно «прав нет».

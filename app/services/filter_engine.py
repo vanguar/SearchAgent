@@ -21,10 +21,7 @@ from app.services.license_requirement_signals import covered_license_classes, ha
 from app.services.normalization_models import CanonicalVacancyGroup
 from app.services.posting_staleness import stale_posting_hit
 from app.services.profile_condition_review import condition_review_hits
-from app.services.profile_parser import (
-    DRIVER_B_FERNVERKEHR_ROLE,
-    DRIVER_B_FERNVERKEHR_SEARCH_TERMS,
-)
+from app.services.profile_parser import is_long_haul_driver_profile
 from app.services.role_family import (
     DRIVING_LIKE_FAMILIES,
     RoleFamily,
@@ -527,10 +524,7 @@ def _collect_positive_hits(signals: VacancySignalSnapshot, profile: SearchProfil
 
 
 def _is_driver_b_fernverkehr_profile(profile: SearchProfileContext) -> bool:
-    target_role = normalize_profile_text(DRIVER_B_FERNVERKEHR_ROLE)
-    if any(normalize_profile_text(role) == target_role for role in profile.desired_roles):
-        return True
-    return tuple(profile.search_query_terms) == DRIVER_B_FERNVERKEHR_SEARCH_TERMS
+    return is_long_haul_driver_profile(profile.desired_roles, profile.search_query_terms)
 
 
 def _is_school_transport(combined_text: str) -> bool:

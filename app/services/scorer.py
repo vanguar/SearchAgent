@@ -18,10 +18,7 @@ from app.services.hashers import normalize_text_for_fingerprint
 from app.services.it_candidate_eligibility import inspect_it_eligibility, is_it_candidate_profile
 from app.services.license_requirement_signals import missing_truck_classes
 from app.services.normalization_models import CanonicalVacancyGroup
-from app.services.profile_parser import (
-    DRIVER_B_FERNVERKEHR_ROLE,
-    DRIVER_B_FERNVERKEHR_SEARCH_TERMS,
-)
+from app.services.profile_parser import is_long_haul_driver_profile
 from app.services.role_family import DRIVING_LIKE_FAMILIES, RoleFamily, classify_vacancy_de
 from app.services.rule_catalog import BASE_SCORE, HOT_BUCKET_MIN_SCORE, MAYBE_BUCKET_MIN_SCORE, inspect_vacancy
 from app.services.search_models import (
@@ -61,6 +58,15 @@ _TITLE_SHAPE_PENALTIES: tuple[tuple[str, str, int, tuple[str, ...]], ...] = (
     ("title_head_manager", "title выглядит как руководящая роль", -24, ("head of", "engineering manager", "manager", "leiter")),
 )
 
+# Охват «по всей стране» и слово о самих поездках, рядом с которым охват говорит
+# о маршруте. Слово должно ЗАКАНЧИВАТЬСЯ поездкой: «Getränkeauslieferung»
+# подходит, «Transportunternehmen» — нет.
+_WIDE_SCOPE = r"bundesweit|deutschlandweit|uberregional|europaweit"
+_ROUTE_WORD = (
+    r"\w*(?:touren|tour|fahrten|fahrt|transporte|einsatze|einsatz|strecken|lieferungen|auslieferung|verkehr)\b"
+    r"|unterwegs\b"
+)
+
 _DRIVER_B_POSITIVE_RULES: tuple[tuple[str, str, int, tuple[str, ...]], ...] = (
     (
         "driver_long_distance",
@@ -94,13 +100,29 @@ _DRIVER_B_POSITIVE_RULES: tuple[tuple[str, str, int, tuple[str, ...]], ...] = (
         "driver_nationwide_routes",
         "маршруты по всей Германии",
         5,
-        (r"\bbundesweit\w*", r"\bdeutschlandweit\w*", r"\buberregional\w*"),
+        # Только рядом со словом о поездках: «bundesweit tätiges Unternehmen» и
+        # «600 Millionen Pakete europaweit» говорят о фирме, а не о маршруте.
+        (
+            rf"\b(?:{_WIDE_SCOPE})\w*\s+(?:\w+\s+){{0,3}}?(?:{_ROUTE_WORD})",
+            rf"(?:{_ROUTE_WORD})\s+(?:\w+\s+){{0,3}}?(?:{_WIDE_SCOPE})\w*",
+        ),
     ),
     (
         "driver_multiday_routes",
         "многодневные рейсы",
         6,
-        (r"\bmehrtagestour\w*",),
+        (r"\bmehrtagestour\w*", r"\bmehrtagig\w*\s+(?:tour|fahrt|einsatz|reise)\w*", r"\bwochenendheimfahr\w*"),
+    ),
+    (
+        "driver_overnight_trips",
+        "рейсы с ночёвкой или командировочными",
+        6,
+        (
+            r"\bubernachtung\w*",
+            r"\bspesen\b",
+            r"\bauslose\b",
+            r"\binternational\w*\s+(?:fernverkehr|touren|fahrten|transporte)\b",
+        ),
     ),
     (
         "driver_few_stops",
@@ -163,6 +185,16 @@ _DRIVER_B_NEGATIVE_RULES: tuple[tuple[str, str, int, tuple[str, ...]], ...] = (
         (r"\btur\s+zu\s+tur\b", r"\bpakete?\s+an\s+privatkunden\b"),
     ),
     (
+        "driver_parcel_delivery",
+        "развозка посылок",
+        -12,
+        (
+            r"\bpaket(?:sendung|zustell|bote|boten|dienstfahrer)\w*",
+            r"\b(?:auslieferung|zustellung)\s+von\s+(?:paket|sendung)\w*",
+            r"\bzustellen\s+von\s+sendungen\b",
+        ),
+    ),
+    (
         "driver_press_distribution",
         "разноска прессы и рекламы",
         -24,
@@ -196,6 +228,38 @@ _DRIVER_B_LONG_ROUTE_CODES = frozenset({
     "driver_direct_runs",
     "driver_nationwide_routes",
     "driver_multiday_routes",
+})
+# Признаки того, что работа — дальние рейсы, а не развозка по городу. Шире, чем
+# _DRIVER_B_LONG_ROUTE_CODES: сюда входят срочные рейсы и ночёвки в дороге.
+_LONG_HAUL_EVIDENCE_CODES = _DRIVER_B_LONG_ROUTE_CODES | {
+    "driver_special_express_runs",
+    "driver_overnight_trips",
+}
+# Перегон автомобиля — сам по себе поездка между городами. Только по заголовку:
+# «Verstorbenenüberführung» в тексте похоронного бюро — местная работа.
+_VEHICLE_TRANSFER_TITLE_RE = re.compile(
+    r"\b(?:fahrzeug|pkw|kfz|auto|mietwagen)\s*uberfuhr\w*|\buberfuhrungsfahr\w*|\bfahrzeugtransfer\w*"
+)
+# Заголовок сам называет местную работу: развозку, доставку еды, работу
+# напарником или подготовку машин на площадке. Описание для этого не нужно.
+_LOCAL_DRIVING_TITLE_RE = re.compile(
+    r"\b(?:beifahrer|zusteller|paket\w*|lieferfahrer\w*|lieferdienst\w*|botenfahrer\w*|"
+    r"auslieferung\w*|catering\w*|restaurant\w*|fahrzeugaufbereit\w*|fahrzeugpfleg\w*|nahverkehr\w*|"
+    r"last\s+mile|abschlepp\w*|kommissionier\w*|lagermitarbeit\w*|lagerhelfer\w*|hausmeister\w*|"
+    r"tagespflege\w*|behindert\w*|servicefahrer\w*|automatenbefull\w*|entrumpel\w*|fahrdienst\w*|"
+    r"hoffahrer\w*|warenausgang\w*|verlader\w*|werttransport\w*|fahrlehrer\w*|revierfahrer\w*|"
+    r"sicherheits\w*|bestatt\w*|verstorbenen\w*|baustellen\w*|burgerauto\w*|inklusion\w*|carsharing\w*|"
+    r"begleit\w*|hausnotruf\w*|vor\s+ort)\b"
+)
+# Правила маршрута, которые сами по себе говорят о местной развозке.
+_LOCAL_ROUTE_CODES = frozenset({
+    "driver_local_delivery",
+    "driver_many_stops",
+    "driver_mass_stop_count",
+    "driver_door_to_door_delivery",
+    "driver_parcel_delivery",
+    "driver_press_distribution",
+    "driver_muscle_powered_vehicle",
 })
 # Дорога на работу от места жительства.
 #
@@ -619,10 +683,11 @@ class VacancyScorer:
             score += 10
             positive_hits.append(RuleHit(code="search_term_match", label_ru="соответствует поисковому термину профиля", weight=10))
 
+        vacancy_is_driving = _vacancy_looks_like_driving(canonical, resolved_signals)
         driver_positive_hits, driver_negative_hits = _score_driver_b_route_fit(
             resolved_signals.combined_text,
             profile,
-            vacancy_is_driving=_vacancy_looks_like_driving(canonical, resolved_signals),
+            vacancy_is_driving=vacancy_is_driving,
         )
         if driver_positive_hits:
             score += min(
@@ -893,6 +958,19 @@ class VacancyScorer:
                 "truck_license_review",
                 f"нужны права категории {'/'.join(missing_truck)}, а в профиле их нет — только на проверку",
             ))
+        route_gate = _long_haul_route_gate(
+            canonical,
+            resolved_signals,
+            profile,
+            driver_positive_hits,
+            driver_negative_hits,
+            vacancy_is_driving=vacancy_is_driving,
+        )
+        if route_gate == "unknown":
+            cap_reasons.append((
+                "long_haul_route_unconfirmed",
+                "дальние рейсы не подтверждены — проверьте маршрут в оригинале",
+            ))
         for code, label in cap_reasons:
             capped = min(score, HOT_BUCKET_MIN_SCORE - 1)
             negative_hits.append(RuleHit(code=code, label_ru=label, weight=capped - score))
@@ -907,6 +985,16 @@ class VacancyScorer:
             ))
         if resolved_signals.apprenticeship_signal and not _profile_wants_apprenticeship(profile):
             irrelevant_reasons.append(("apprenticeship", "Ausbildung: это обучение, а не работа"))
+        if route_gate == "local":
+            irrelevant_reasons.append((
+                "long_haul_route_missing",
+                "местная развозка или в описании нет дальних рейсов, а профиль ищет дальние",
+            ))
+        if route_gate == "not_driving":
+            irrelevant_reasons.append((
+                "long_haul_not_driving",
+                "это не работа водителем, а профиль ищет дальние рейсы",
+            ))
         for code, label in irrelevant_reasons:
             capped = min(score, MAYBE_BUCKET_MIN_SCORE - 1)
             negative_hits.append(RuleHit(code=code, label_ru=label, weight=capped - score))
@@ -937,7 +1025,9 @@ class VacancyScorer:
 
 
 # Коды, после которых вакансия идёт в «нерелевантные» даже при спорных требованиях.
-IRRELEVANT_SCORE_CODES = frozenset({"role_not_confirmed", "apprenticeship"})
+IRRELEVANT_SCORE_CODES = frozenset({
+    "role_not_confirmed", "apprenticeship", "long_haul_route_missing", "long_haul_not_driving",
+})
 _APPRENTICESHIP_PROFILE_RE = re.compile(r"ausbildung|azubi|обучен|учеб|стаж")
 
 
@@ -993,7 +1083,7 @@ def _score_non_core_stack(text: str) -> list[RuleHit]:
     return [
         RuleHit(code=code, label_ru=label, weight=weight)
         for code, label, weight, tokens in _NON_CORE_STACK_RULES
-        if any(token in padded for token in tokens)
+        if any(_contains_rule_token(padded, token) for token in tokens)
     ]
 
 
@@ -1041,12 +1131,43 @@ def _score_driver_b_route_fit(
     return positive_hits, _match_weighted_rules(text, _DRIVER_B_NEGATIVE_RULES)
 
 
+def _long_haul_route_gate(
+    canonical: CanonicalVacancyGroup,
+    signals: VacancySignalSnapshot,
+    profile: SearchProfileContext,
+    route_hits: list[RuleHit],
+    local_route_hits: list[RuleHit],
+    *,
+    vacancy_is_driving: bool,
+) -> str | None:
+    """Подтверждает ли вакансия дальние рейсы, которые ищет профиль.
+
+    None — правило неприменимо или рейсы подтверждены; "local" — работа названа
+    местной (заголовком или правилами маршрута) либо полное описание о дальних
+    рейсах молчит — нерелевантно; "unknown" — описания нет, судить не по чему,
+    на проверку. Без этого водительская вакансия любого рода — доставка еды,
+    развозка по городу — набирала баллы «горячей» за одно совпадение роли
+    «Fahrer», и дальние рейсы в выдаче терялись.
+    """
+    if not _profile_is_driver_b_fernverkehr(profile):
+        return None
+    if not vacancy_is_driving:
+        # Заголовок не о вождении. Дальние рейсы в тексте — повод проверить
+        # (бывает «Mitarbeiter Logistik» на Sprinter), иначе это другая работа.
+        text_hits = _match_weighted_rules(signals.combined_text, _DRIVER_B_POSITIVE_RULES)
+        return "unknown" if any(hit.code in _LONG_HAUL_EVIDENCE_CODES for hit in text_hits) else "not_driving"
+    if any(hit.code in _LONG_HAUL_EVIDENCE_CODES for hit in route_hits):
+        return None
+    title = normalize_text_for_fingerprint(canonical.normalized_title or "")
+    if _VEHICLE_TRANSFER_TITLE_RE.search(title):
+        return None
+    if _LOCAL_DRIVING_TITLE_RE.search(title) or any(hit.code in _LOCAL_ROUTE_CODES for hit in local_route_hits):
+        return "local"
+    return "unknown" if signals.description_insufficient else "local"
+
+
 def _profile_is_driver_b_fernverkehr(profile: SearchProfileContext) -> bool:
-    target_role = normalize_profile_text(DRIVER_B_FERNVERKEHR_ROLE)
-    return (
-        any(normalize_profile_text(role) == target_role for role in profile.desired_roles)
-        or tuple(profile.search_query_terms) == DRIVER_B_FERNVERKEHR_SEARCH_TERMS
-    )
+    return is_long_haul_driver_profile(profile.desired_roles, profile.search_query_terms)
 
 
 def _match_weighted_rules(
@@ -1088,5 +1209,16 @@ def _score_title_shape_penalties(normalized_title: str | None) -> list[RuleHit]:
     return [
         RuleHit(code=code, label_ru=label, weight=weight)
         for code, label, weight, tokens in _TITLE_SHAPE_PENALTIES
-        if any(token in text for token in tokens)
+        if any(_contains_rule_token(text, token) for token in tokens)
     ]
+
+
+# «Leiter» — руководитель (Teamleiter, Lagerleiter), но «Begleiter» — сопровождающий:
+# простое вхождение подстроки штрафовало «Fahrer und Begleiter» как руководящую роль.
+_LEITER_RE = re.compile(r"(?<!beg)leiter")
+
+
+def _contains_rule_token(text: str, token: str) -> bool:
+    if token == "leiter":
+        return bool(_LEITER_RE.search(text))
+    return token in text

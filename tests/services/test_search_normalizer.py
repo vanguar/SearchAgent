@@ -107,3 +107,11 @@ def test_profile_with_several_cities_prefills_all_of_them() -> None:
     )
 
     assert result == "Rostock, Stralsund, Greifswald"
+
+
+def test_slash_inside_an_official_city_name_is_not_a_list_separator() -> None:
+    from app.services.search_normalizer import parse_search_cities
+
+    assert parse_search_cities("Neustrelitz, Fürstenberg/Havel, Berlin/Rostock") == (
+        "Neustrelitz", "Fürstenberg/Havel", "Berlin", "Rostock",
+    )

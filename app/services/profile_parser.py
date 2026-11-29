@@ -270,6 +270,25 @@ def has_explicit_driver_job_intent(text: str) -> bool:
     return False
 
 
+def is_long_haul_driver_profile(
+    desired_roles: tuple[str, ...] | list[str],
+    search_query_terms: tuple[str, ...] | list[str],
+) -> bool:
+    """Профиль ищет дальние рейсы: правила маршрута (дальние, прямые, мало точек) к нему применимы.
+
+    Признак берётся из данных профиля: роль с «Fernverkehr» / «дальн…» в названии.
+    Сохранённая роль DRIVER_B_FERNVERKEHR_ROLE и её набор терминов — частный
+    случай того же признака и продолжают работать.
+    """
+    if tuple(search_query_terms) == DRIVER_B_FERNVERKEHR_SEARCH_TERMS:
+        return True
+    for role in desired_roles:
+        text = " ".join(role.casefold().split())
+        if text == DRIVER_B_FERNVERKEHR_ROLE.casefold() or "fernverkehr" in text or "дальн" in text:
+            return True
+    return False
+
+
 def is_driver_b_fernverkehr_intent(*, text: str, driving_license: str | None) -> bool:
     return (
         driving_license == "B"

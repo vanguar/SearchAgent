@@ -123,6 +123,18 @@ class CareerjetAdapter(BaseSourceAdapter):
         payload = self._query(requested_location, search_input, locale_code=_GERMANY_LOCALE)
         response_type = _to_text(payload.get("type"))
 
+        if (
+            response_type == "LOCATIONS"
+            and requested_location != _COUNTRY_WIDE_LOCATION
+            and search_input.radius_km == 0
+        ):
+            # Поиск строго по названному городу: выдача по всей Германии здесь только
+            # шум — фильтр городов отбросит её целиком, а пройдут лишь вакансии без
+            # города («Sachsen-Anhalt» в 480 км), то есть ложные совпадения.
+            warnings_out.append(
+                f"Careerjet не знает город {requested_location!r} — по нему этот источник пропущен."
+            )
+            return self._build_response(search_input, payloads=(), warnings_out=warnings_out)
         if response_type == "LOCATIONS" and requested_location != _COUNTRY_WIDE_LOCATION:
             # Careerjet не распознал локацию. Пустой ответ здесь неотличим от "ничего не
             # нашлось", поэтому вместо тихого нуля повторяем поиск по всей Германии

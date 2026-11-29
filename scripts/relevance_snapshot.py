@@ -27,8 +27,10 @@ from typing import Any
 
 _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT))
-_DB_PATH = _ROOT / "smartjob.local.sqlite3"
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{_DB_PATH.as_posix()}")
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{(_ROOT / 'smartjob.local.sqlite3').as_posix()}")
+# Сырые записи читаются из той же базы, что и профиль: снимок с копии базы
+# (DATABASE_URL=sqlite:///копия) не должен молча брать записи из рабочей.
+_DB_PATH = Path(os.environ["DATABASE_URL"].removeprefix("sqlite:///"))
 
 from app.services.relevance_replay import (  # noqa: E402
     RUN_FIXTURE_VERSION,
