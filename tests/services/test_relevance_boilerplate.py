@@ -115,4 +115,7 @@ def test_real_run_event_fahrer_loses_template_language_bonus() -> None:
         codes = {hit.code for hit in item.score_result.positive_hits}
         assert "basic_german_signal" not in codes
         assert "low_language_signal" not in codes
-        assert item.score_result.score < 99
+        # Прямая проверка вместо прежнего «балл < 99»: с 2026-11-30 от агентства
+        # остаётся самая подходящая вакансия, и эта карточка набирает 100 за роль,
+        # смены и отметки пользователя — но ни одного языкового бонуса из шаблона.
+        assert not any("german" in code or "language" in code for code in codes)

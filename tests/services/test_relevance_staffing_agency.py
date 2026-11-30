@@ -7,7 +7,7 @@ from datetime import date
 import pytest
 from app.core.relevance_config import RelevanceConfig
 from app.services.employer_identity import employer_key
-from app.services.search_models import FilterResult, ScoreResult, SearchResultItem, VacancySignalSnapshot
+from app.services.search_models import FilterResult, RuleHit, ScoreResult, SearchResultItem, VacancySignalSnapshot
 from app.services.staffing_agency import demote_staffing_agencies, staffing_agency_evidence
 from tests.services.relevance_support import build_canonical, courier_run, visible_items
 
@@ -49,7 +49,16 @@ def test_ordinary_employer_is_not_an_agency(body: str) -> None:
     assert staffing_agency_evidence(build_canonical(title="Fahrer", body=body, company="flaschenpost SE")) is None
 
 
-def _item(index: int, company: str, *, posted: date, score: int, agency: bool, bucket: str = "hot") -> SearchResultItem:
+def _item(
+    index: int,
+    company: str,
+    *,
+    posted: date,
+    score: int,
+    agency: bool,
+    bucket: str = "hot",
+    negative_codes: tuple[str, ...] = (),
+) -> SearchResultItem:
     canonical = dataclasses.replace(
         build_canonical(title=f"Fahrer {index}", body="Lieferungen.", company=company, external_id=f"{company}-{index}"),
         posted_date=posted,
@@ -59,13 +68,15 @@ def _item(index: int, company: str, *, posted: date, score: int, agency: bool, b
         primary_record=canonical.source_records[0],
         signals=VacancySignalSnapshot(combined_text="", staffing_agency="компания" if agency else None),
         filter_result=FilterResult(decision="allow"),
-        score_result=ScoreResult(score=score),
+        score_result=ScoreResult(
+            score=score, negative_hits=tuple(RuleHit(code=code, label_ru=code) for code in negative_codes),
+        ),
         bucket=bucket,
         explanation_ru="",
     )
 
 
-def test_agency_vacancies_go_last_and_only_the_freshest_stays() -> None:
+def test_agency_vacancies_go_last_and_only_the_most_suitable_stays() -> None:
     items = [
         _item(1, "perZukunft", posted=date(2026, 10, 1), score=95, agency=True),
         _item(2, "Deutsche Post AG", posted=date(2026, 10, 2), score=80, agency=False),
@@ -76,9 +87,36 @@ def test_agency_vacancies_go_last_and_only_the_freshest_stays() -> None:
 
     ordered, dropped = demote_staffing_agencies(items, config=_DEMOTE)
 
-    assert [item.primary_record.original_title for item in ordered] == ["Fahrer 2", "Fahrer 5", "Fahrer 3"]
+    # Решение пользователя 2026-11-30: от агентства остаётся самая подходящая
+    # (горячая 99), а не самая свежая (70 «на проверку»).
+    assert [item.primary_record.original_title for item in ordered] == ["Fahrer 2", "Fahrer 5", "Fahrer 4"]
     assert ordered[-1].bucket == "maybe"
-    assert {item.primary_record.original_title for item in dropped} == {"Fahrer 1", "Fahrer 4"}
+    assert {item.primary_record.original_title for item in dropped} == {"Fahrer 1", "Fahrer 3"}
+
+
+def test_agency_keeps_the_vacancy_that_confirms_the_profile_over_a_fresher_unclear_one() -> None:
+    items = [
+        _item(1, "perZukunft", posted=date(2026, 11, 28), score=69, agency=True, bucket="maybe",
+              negative_codes=("long_haul_route_unconfirmed",)),
+        _item(2, "perZukunft", posted=date(2026, 11, 20), score=69, agency=True, bucket="maybe",
+              negative_codes=("incomplete_requirements_review",)),
+    ]
+
+    ordered, dropped = demote_staffing_agencies(items, config=_DEMOTE)
+
+    assert [item.primary_record.original_title for item in ordered] == ["Fahrer 2"]
+    assert [item.primary_record.original_title for item in dropped] == ["Fahrer 1"]
+
+
+def test_equally_suitable_agency_vacancies_keep_the_freshest() -> None:
+    items = [
+        _item(1, "perZukunft", posted=date(2026, 11, 1), score=70, agency=True),
+        _item(2, "perZukunft", posted=date(2026, 11, 9), score=70, agency=True),
+    ]
+
+    ordered, _ = demote_staffing_agencies(items, config=_DEMOTE)
+
+    assert [item.primary_record.original_title for item in ordered] == ["Fahrer 2"]
 
 
 def test_keep_policy_leaves_agencies_in_place() -> None:

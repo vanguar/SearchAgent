@@ -5,7 +5,7 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from typing import TYPE_CHECKING
 
@@ -1874,6 +1874,37 @@ def _build_city_result_groups(
     return tuple(groups)
 
 
+def _combine_query_groups(groups: Iterable[SearchQueryResultGroup]) -> tuple[SearchQueryResultGroup, ...]:
+    """Одна вкладка на ключевик, в порядке первого появления.
+
+    Веер по городам даёт по группе на пару «ключевик × город»; без объединения
+    двенадцать одинаковых вкладок «Fahrer Klasse B» показывали каждая свой город,
+    а сам город на вкладке не подписан.
+    """
+    combined: dict[str, SearchQueryResultGroup] = {}
+    for group in groups:
+        current = combined.get(group.query)
+        if current is None:
+            combined[group.query] = group
+            continue
+        combined[group.query] = dataclasses.replace(
+            current,
+            hot_results=_unique_items((*current.hot_results, *group.hot_results)),
+            maybe_results=_unique_items((*current.maybe_results, *group.maybe_results)),
+        )
+    return tuple(combined.values())
+
+
+def _unique_items(items: Sequence[SearchResultItem]) -> tuple[SearchResultItem, ...]:
+    seen: set[str] = set()
+    unique: list[SearchResultItem] = []
+    for item in items:
+        if item.canonical_group.canonical_key not in seen:
+            seen.add(item.canonical_group.canonical_key)
+            unique.append(item)
+    return tuple(unique)
+
+
 def _merge_search_results_for_worldwide(results: list[SearchRunResult]) -> SearchRunResult:
     """Merge all worldwide search attempts instead of picking a single winning query."""
     if not results:
@@ -1908,7 +1939,7 @@ def _merge_search_results_for_worldwide(results: list[SearchRunResult]) -> Searc
     ordered_results = _collapse_items_sharing_a_source_record(
         sorted(result_by_key.values(), key=_merge_result_sort_key)
     )
-    query_groups = tuple(
+    query_groups = _combine_query_groups(
         group
         for result in results
         for group in (

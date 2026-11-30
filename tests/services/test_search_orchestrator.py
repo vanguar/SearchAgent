@@ -1298,3 +1298,20 @@ def test_unrecognized_city_is_reported_instead_of_silently_failing() -> None:
     result = svc.orchestrated_search(search_input=_city_input("Берлин, Тюмень"))
 
     assert result.unresolved_cities == ("Тюмень",)
+
+
+def test_city_fan_out_shows_one_keyword_tab_per_query() -> None:
+    """Веер по городам даёт группу на «ключевик × город»; вкладка должна быть одна."""
+    from app.services.search_models import SearchQueryResultGroup
+    from app.services.search_service import _combine_query_groups
+
+    shared = _make_item("hot", "shared")
+    berlin = SearchQueryResultGroup(query="Fahrer", hot_results=(shared,), maybe_results=(_make_item("maybe", "b"),))
+    rostock = SearchQueryResultGroup(query="Fahrer", hot_results=(shared, _make_item("hot", "r")))
+    other = SearchQueryResultGroup(query="Kurierfahrer")
+
+    combined = _combine_query_groups((berlin, other, rostock))
+
+    assert [group.query for group in combined] == ["Fahrer", "Kurierfahrer"]
+    assert [item.canonical_group.canonical_key for item in combined[0].hot_results] == ["hot-shared", "hot-r"]
+    assert combined[0].visible_count == 3

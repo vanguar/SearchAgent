@@ -125,8 +125,9 @@ def demote_staffing_agencies(
 
     Возвращает (упорядоченные карточки, отброшенные вакансии агентств). Из
     видимых вакансий одного агентства в одном городе поиска остаётся самая
-    свежая (при равной дате — с большим баллом); она идёт последней в «на проверку». Остальные уходят в
-    скрытые с понятной причиной. Отклонённые карточки не трогаются.
+    подходящая, при равенстве — самая свежая (решение пользователя 2026-11-30,
+    см. _suitability_rank); она идёт последней в «на проверку». Остальные уходят
+    в скрытые с понятной причиной. Отклонённые карточки не трогаются.
     """
     if (config or get_relevance_config()).staffing_agency_policy != "demote":
         return tuple(items), ()
@@ -138,10 +139,10 @@ def demote_staffing_agencies(
     for item in agency_items:
         key = _item_agency_key(item)
         current = best_by_agency.get(key)
-        if current is None or _freshness_rank(item) > _freshness_rank(current):
+        if current is None or _suitability_rank(item) > _suitability_rank(current):
             best_by_agency[key] = item
-    # Какая вакансия остаётся от агентства, решает свежесть; порядок оставшихся в
-    # хвосте — балл, как и во всей выдаче: иначе 90 стояло после 79.
+    # Какая вакансия остаётся от агентства, решает подходящесть; порядок оставшихся
+    # в хвосте — балл, как и во всей выдаче: иначе 90 стояло после 79.
     kept = sorted(
         best_by_agency.values(),
         key=lambda item: (item.score_result.score, _freshness_rank(item)),
@@ -200,6 +201,24 @@ def agency_brand_key(employer: str) -> str:
 
 def _is_region_token(token: str) -> bool:
     return token in _AGENCY_REGION_TOKENS or (len(token) > 3 and is_known_place(token))
+
+
+# Отметки «объявление не подтверждает суть того, что ищет профиль». Вакансия
+# агентства с такой отметкой уступает той, где суть подтверждена, даже если она
+# свежее: иначе от perZukunft оставалась местная «Fahrer Elektrogeräte», а перегон
+# по всей Германии уходил в скрытые.
+_UNCONFIRMED_FIT_CODES = frozenset({"long_haul_route_unconfirmed"})
+
+
+def _suitability_rank(item: SearchResultItem) -> tuple[bool, bool, int, date]:
+    """Горячая выше «на проверку», подтверждённая суть выше неясной, затем балл и свежесть."""
+    fit_confirmed = not any(hit.code in _UNCONFIRMED_FIT_CODES for hit in item.score_result.negative_hits)
+    return (
+        item.bucket == "hot",
+        fit_confirmed,
+        item.score_result.score,
+        item.canonical_group.posted_date or date.min,
+    )
 
 
 def _freshness_rank(item: SearchResultItem) -> tuple[date, int]:
