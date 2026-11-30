@@ -35,3 +35,21 @@ def test_blocked_source_stays_blocked_under_a_large_limit() -> None:
     assert budget.consume("arbeitnow") is False
     assert budget.consume("ba") is True
 
+
+
+def test_source_with_a_daily_quota_keeps_its_own_cap_under_a_large_plan() -> None:
+    budget = _FetchBudget(max_total=1000, max_per_source=500, source_caps={"jooble": 3})
+
+    assert [budget.consume("jooble") for _ in range(4)] == [True, True, True, False]
+    assert budget.consume("ba") is True
+    assert budget.has_capacity(("jooble",)) is False
+    assert budget.has_capacity(("jooble", "ba")) is True
+
+
+def test_jooble_cap_comes_from_settings() -> None:
+    from app.core.config import Settings
+    from app.services.search_service import SearchService
+
+    service = SearchService(settings=Settings(source_jooble_max_requests_per_run=7))
+
+    assert service._source_caps == {"jooble": 7}

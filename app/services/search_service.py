@@ -5,7 +5,7 @@ import re
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait
 from typing import TYPE_CHECKING
 
@@ -136,10 +136,14 @@ class _FetchBudget:
         first_page_only: bool = False,
         max_total: int = _DEFAULT_MAX_TOTAL_REQUESTS,
         max_per_source: int = _DEFAULT_MAX_REQUESTS_PER_SOURCE,
+        source_caps: Mapping[str, int] | None = None,
     ) -> None:
         self._lock = threading.Lock()
         self._max_total = max_total
         self._max_per_source = max_per_source
+        # Собственные потолки источников с суточной квотой (Jooble): план профиля
+        # не должен выбирать её за один прогон.
+        self._source_caps = dict(source_caps or {})
         self._total = 0
         self._counts: Counter[str] = Counter()
         self._blocked: set[str] = set()
@@ -175,7 +179,7 @@ class _FetchBudget:
             if (
                 source_id in self._blocked
                 or self._total >= self._max_total
-                or self._counts[source_id] >= self._max_per_source
+                or self._counts[source_id] >= self._source_limit(source_id)
             ):
                 return False
             self._total += 1
@@ -186,6 +190,9 @@ class _FetchBudget:
         with self._lock:
             self._blocked.add(source_id)
 
+    def _source_limit(self, source_id: str) -> int:
+        return min(self._max_per_source, self._source_caps.get(source_id, self._max_per_source))
+
     def used(self) -> int:
         with self._lock:
             return self._total
@@ -193,7 +200,7 @@ class _FetchBudget:
     def has_capacity(self, source_ids: Sequence[str]) -> bool:
         with self._lock:
             return self._total < self._max_total and any(
-                source_id not in self._blocked and self._counts[source_id] < self._max_per_source
+                source_id not in self._blocked and self._counts[source_id] < self._source_limit(source_id)
                 for source_id in source_ids
             )
 
@@ -229,7 +236,9 @@ class SearchService:
         self._inspection_cache: dict[tuple[object, ...], VacancySignalSnapshot] | None = None
         # Глубина выдачи источника. Читается из настроек, чтобы менять её можно было
         # не правя код; max_pages=1 полностью сохраняет прежнее поведение.
-        self._max_pages = max(1, (settings or Settings()).search_max_pages)
+        resolved_settings = settings or Settings()
+        self._max_pages = max(1, resolved_settings.search_max_pages)
+        self._source_caps = {"jooble": resolved_settings.source_jooble_max_requests_per_run}
 
     def list_sources(self) -> tuple[SourceAdapterDescriptor, ...]:
         return self.registry.list_sources()
@@ -275,7 +284,9 @@ class SearchService:
             )
         else:
             repeated_source_ids = ()
-        fetch_budget = fetch_budget or _FetchBudget(first_page_only=resolved_profile.strict_match_mode != "off")
+        fetch_budget = fetch_budget or _FetchBudget(
+            first_page_only=resolved_profile.strict_match_mode != "off", source_caps=self._source_caps,
+        )
         outcomes: dict[str, tuple[AdapterSearchResponse | None, SearchSourceState | None]] = {}
         if active_source_ids and fetch_budget.vehicle_diversity:
             # Stable priority matters when the last few budget slots are contested.
@@ -590,6 +601,7 @@ class SearchService:
             first_page_only=resolved_profile.strict_match_mode != "off",
             max_total=max_total,
             max_per_source=max_per_source,
+            source_caps=self._source_caps,
         )
 
         def _merge_attempts(results: list[SearchRunResult]) -> SearchRunResult:
@@ -1320,7 +1332,7 @@ class SearchService:
         fetch_budget: _FetchBudget | None = None,
     ) -> AdapterSearchResponse:
         """Continue full, useful pages within a bounded shared request budget."""
-        budget = fetch_budget or _FetchBudget()
+        budget = fetch_budget or _FetchBudget(source_caps=self._source_caps)
         records: list[SourceRecordPreview] = []
         seen: set[str] = set()
         warnings: list[str] = []

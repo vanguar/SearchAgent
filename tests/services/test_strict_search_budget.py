@@ -68,3 +68,22 @@ def test_ordinary_profile_retains_configured_pagination():
     service.search(search_input=SourceSearchInput(query="Helfer", location="Berlin", page_size=1),
                    profile=replace(PROFILE, strict_match_mode="off"), enrich_with_llm=False)
     assert Counter(c.page for c in adapter.calls) == {1: 1, 2: 1, 3: 1, 4: 1}
+
+
+def test_jooble_daily_quota_is_not_spent_by_one_long_plan():
+    """Весь план идёт по BA, а Jooble получает не больше своего потолка на прогон."""
+    adapters = [FullPageAdapter(source) for source in ("ba", "jooble")]
+    service = SearchService(
+        registry=SourceAdapterRegistry(adapters=adapters),
+        settings=Settings(search_max_pages=4, source_jooble_max_requests_per_run=5),
+    )
+    service.get_profile_context = Mock(return_value=PROFILE)
+    service.orchestrated_search(
+        search_input=SourceSearchInput(query=QUERIES[0], location=", ".join(CITIES), radius_km=0, page_size=1),
+        source_ids=("ba", "jooble"), profile_id=11,
+    )
+    ba, jooble = adapters
+    planned = (*QUERIES, *PROFILE.additional_search_terms)
+
+    assert len(jooble.calls) == 5
+    assert {call.query for call in ba.calls} >= set(planned)

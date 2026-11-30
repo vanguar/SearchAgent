@@ -117,3 +117,31 @@ def test_jooble_does_not_warn_when_it_actually_returns_vacancies() -> None:
 
     assert len(response.records) == 1
     assert response.warnings == ()
+
+
+class _FailingTransport(FixtureTransport):
+    def __init__(self, status_code: int) -> None:
+        super().__init__({})
+        self.status_code = status_code
+
+    def post_json(self, url: str, *, body=None, params=None, headers=None, timeout_seconds=10.0) -> HttpJsonResponse:
+        from app.services.source_adapters.errors import HttpTransportError
+
+        raise HttpTransportError(url=url, message="<!DOCTYPE html><title>Fehler 403</title>", status_code=self.status_code)
+
+
+@pytest.mark.parametrize(
+    ("status_code", "expected"),
+    [(403, "de.jooble.org/api/about"), (429, "суточный лимит")],
+)
+def test_jooble_explains_rejected_key_and_exhausted_quota(status_code: int, expected: str) -> None:
+    from app.services.source_adapters.errors import AdapterRequestError
+
+    adapter = JoobleAdapter(settings=_settings(), http_transport=_FailingTransport(status_code))
+
+    with pytest.raises(AdapterRequestError) as caught:
+        adapter.search(SourceSearchInput(query="Fahrer", location="Berlin"))
+
+    assert expected in caught.value.message
+    assert "DOCTYPE" not in caught.value.message
+    assert caught.value.status_code == status_code

@@ -148,6 +148,12 @@ class Settings:
         default_factory=lambda: os.getenv("SOURCE_JOOBLE_BASE_URL", "https://de.jooble.org/api")
     )
     jooble_api_key: str | None = field(default_factory=lambda: os.getenv("JOOBLE_API_KEY"))
+    # Бесплатный ключ Jooble — 100 запросов в сутки на страну (сброс в полночь UTC).
+    # План профиля по двенадцати городам — больше сотни запросов, и без этого
+    # потолка один поиск сжигал бы суточный лимит целиком.
+    source_jooble_max_requests_per_run: int = field(
+        default_factory=lambda: max(0, _env_int("SOURCE_JOOBLE_MAX_REQUESTS_PER_RUN", 30))
+    )
 
     # --- RemoteJobs.org ---
     source_remotejobs_enabled: bool = field(default_factory=lambda: _env_bool("SOURCE_REMOTEJOBS_ENABLED", True))

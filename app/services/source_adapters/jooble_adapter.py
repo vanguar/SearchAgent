@@ -101,10 +101,21 @@ class JoobleAdapter(BaseSourceAdapter):
             )
         except HttpTransportError as exc:
             status_hint = f" HTTP {exc.status_code}." if exc.status_code is not None else ""
+            message = f"Не удалось получить ответ от Jooble.{status_hint} {exc.message}".strip()
+            if exc.status_code == 403:
+                # Jooble отвечает 403 HTML-страницей, когда ключ не принят этим доменом:
+                # ключи страновые, и ключ с jooble.org (США) de.jooble.org отклоняет.
+                message = (
+                    "Jooble отклонил ключ (HTTP 403): он недействителен или выдан для другой страны. "
+                    f"Сейчас используется {self.settings.source_jooble_base_url}; для Германии нужен ключ, "
+                    "полученный на https://de.jooble.org/api/about."
+                )
+            elif exc.status_code == 429:
+                message = "Jooble: исчерпан суточный лимит запросов ключа (сброс в полночь UTC)."
             raise AdapterRequestError(
                 source_id=self.source_id,
                 source_name=self.display_name,
-                message=f"Не удалось получить ответ от Jooble.{status_hint} {exc.message}".strip(),
+                message=message,
                 status_code=exc.status_code,
                 response_message=exc.message,
             ) from exc
