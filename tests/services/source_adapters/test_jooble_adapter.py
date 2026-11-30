@@ -50,7 +50,8 @@ def test_jooble_adapter_posts_search_body_and_maps_jobs() -> None:
     assert body["keywords"] == "fahrer"
     assert body["location"] == "Rostock"
     assert body["page"] == "2"
-    assert body["ResultOnPage"] == 10
+    # Крупная страница вместо page_size: квота Jooble считает запросы, а не вакансии.
+    assert body["ResultOnPage"] == 100
     assert body["radius"] == "40"
     assert response.total_count == 2
     assert response.records[0].external_id == "j1"
@@ -145,3 +146,12 @@ def test_jooble_explains_rejected_key_and_exhausted_quota(status_code: int, expe
     assert expected in caught.value.message
     assert "DOCTYPE" not in caught.value.message
     assert caught.value.status_code == status_code
+
+
+def test_jooble_asks_for_a_large_page_to_save_the_daily_quota() -> None:
+    transport = FixtureTransport({"totalCount": 0, "jobs": []})
+    adapter = JoobleAdapter(settings=_settings(), http_transport=transport)
+
+    adapter.search(SourceSearchInput(query="Fahrer", location="Berlin", page_size=25))
+
+    assert transport.calls[0]["body"]["ResultOnPage"] == 100

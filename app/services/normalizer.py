@@ -5,7 +5,7 @@ from datetime import date, datetime
 from typing import Any
 
 from app.services.hashers import combine_hash_parts, fingerprint_tokens, normalize_text_for_fingerprint
-from app.services.html_text import looks_like_html, strip_html
+from app.services.html_text import looks_like_html, repair_mojibake, strip_html
 from app.services.language_signal_extractor import LanguageSignalExtractor
 from app.services.location_normalizer import LocationNormalizer
 from app.services.normalization_models import NormalizedVacancyRecord
@@ -23,6 +23,9 @@ _BODY_KEYS = (
     "beschreibung",
     "body",
     "job_description",
+    # Jooble отдаёт текст только фрагментом в «snippet»; без этого ключа его
+    # вакансии оценивались по одному заголовку.
+    "snippet",
 )
 
 
@@ -44,10 +47,15 @@ class VacancyNormalizer:
         return tuple(self.normalize_source_record(record) for record in response.records)
 
     def normalize_source_record(self, record: SourceRecordPreview) -> NormalizedVacancyRecord:
-        body_text = _extract_body_text(record.raw_payload)
-        normalized_title = self.title_normalizer.normalize(record.title)
-        normalized_company = _normalize_company_name(record.company)
-        normalized_location = self.location_normalizer.normalize(record.location)
+        # Испорченная кодировка чинится здесь, а не в адаптере: так это работает
+        # для любого источника, а сырой payload остаётся как пришёл.
+        title = repair_mojibake(record.title) or record.title
+        company = repair_mojibake(record.company)
+        location = repair_mojibake(record.location)
+        body_text = repair_mojibake(_extract_body_text(record.raw_payload))
+        normalized_title = self.title_normalizer.normalize(title)
+        normalized_company = _normalize_company_name(company)
+        normalized_location = self.location_normalizer.normalize(location)
         normalized_body_text = normalize_text_for_fingerprint(body_text)
         title_tokens = fingerprint_tokens(normalized_title)
         content_source = " ".join(
@@ -61,7 +69,7 @@ class VacancyNormalizer:
             if part
         )
         content_tokens = fingerprint_tokens(content_source)
-        language_signals = self.language_signal_extractor.extract(title=record.title, body_text=body_text)
+        language_signals = self.language_signal_extractor.extract(title=title, body_text=body_text)
 
         return NormalizedVacancyRecord(
             source_id=record.source_id,
@@ -70,9 +78,9 @@ class VacancyNormalizer:
             source_reference=record.source_reference,
             source_url=record.detail_url,
             raw_payload=record.raw_payload,
-            original_title=record.title,
-            original_company=record.company,
-            original_location=record.location,
+            original_title=title,
+            original_company=company,
+            original_location=location,
             original_posted_at=record.posted_at,
             posted_date=_parse_posted_date(record.posted_at),
             normalized_title=normalized_title,

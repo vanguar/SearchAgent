@@ -82,7 +82,7 @@ class JoobleAdapter(BaseSourceAdapter):
         body: dict[str, Any] = {
             "keywords": search_input.query,
             "page": str(max(1, search_input.page)),
-            "ResultOnPage": search_input.page_size,
+            "ResultOnPage": max(search_input.page_size, self.settings.source_jooble_results_per_page),
             "companysearch": "false",
         }
         if search_input.search_mode != "remote_worldwide":

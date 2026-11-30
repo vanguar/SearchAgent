@@ -190,6 +190,10 @@ class _FetchBudget:
         with self._lock:
             self._blocked.add(source_id)
 
+    def single_page(self, source_id: str) -> bool:
+        """Источник с собственной квотой берёт одну (крупную) страницу на запрос плана."""
+        return source_id in self._source_caps
+
     def _source_limit(self, source_id: str) -> int:
         return min(self._max_per_source, self._source_caps.get(source_id, self._max_per_source))
 
@@ -1337,7 +1341,10 @@ class SearchService:
         seen: set[str] = set()
         warnings: list[str] = []
         first: AdapterSearchResponse | None = None
-        page_limit = 1 if budget.vehicle_diversity or budget.first_page_only else min(4, max(1, self._max_pages))
+        page_limit = (
+            1 if budget.vehicle_diversity or budget.first_page_only or budget.single_page(adapter.source_id)
+            else min(4, max(1, self._max_pages))
+        )
         for offset in range(page_limit):
             if stop_event is not None and stop_event.is_set():
                 break

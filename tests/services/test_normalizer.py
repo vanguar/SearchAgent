@@ -113,3 +113,39 @@ def test_plain_text_bodies_are_left_alone() -> None:
     )
 
     assert record.body_text == "Kommissionieren und Verpacken. 2 < 3 Schichten."
+
+
+def test_double_encoded_umlauts_from_a_source_are_repaired_and_raw_payload_kept() -> None:
+    """Jooble присылает часть объявлений как UTF-8, прочитанный в Latin-1."""
+    snippet = "Sie besitzen einen gÃ¼ltigen FÃ¼hrerschein Klasse B."
+    record = SourceRecordPreview(
+        source_id="jooble",
+        source_name="Jooble",
+        external_id="mojibake-1",
+        source_reference=None,
+        title="Operator - Ã\x9cbergaben & Auslieferung",
+        company="MÃ¼ller Logistik",
+        location="NÃ¼rnberg",
+        posted_at=None,
+        detail_url=None,
+        raw_payload={"snippet": snippet},
+    )
+
+    normalized = VacancyNormalizer().normalize_source_record(record)
+
+    assert normalized.original_title == "Operator - Übergaben & Auslieferung"
+    assert normalized.original_company == "Müller Logistik"
+    assert normalized.original_location == "Nürnberg"
+    assert normalized.body_text == "Sie besitzen einen gültigen Führerschein Klasse B."
+    assert "fuhrerschein" in normalized.normalized_body_text
+    # Сырые данные источника хранятся как пришли — для отслеживаемости.
+    assert normalized.raw_payload["snippet"] == snippet
+
+
+def test_mojibake_repair_leaves_correct_text_and_unlikely_pairs_alone() -> None:
+    from app.services.html_text import repair_mojibake
+
+    assert repair_mojibake("Übergaben, gültig, Straße, São Paulo") == "Übergaben, gültig, Straße, São Paulo"
+    assert repair_mojibake("Preis: 5 Ä§ 3") == "Preis: 5 Ä§ 3"
+    assert repair_mojibake("Lohn 15 â\x82¬") == "Lohn 15 €"
+    assert repair_mojibake(None) is None

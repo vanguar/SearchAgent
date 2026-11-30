@@ -1,4 +1,5 @@
 from __future__ import annotations
+import dataclasses
 
 import logging
 from datetime import UTC, date, datetime
@@ -244,3 +245,39 @@ def test_search_history_service_fallback_profile_attempts_persistence_and_logs_m
         service.record_search_result(result=result)
 
     assert "search_history_persistence_skipped reason=no_active_search_profile profile_source=fallback" in caplog.text
+
+
+def test_two_versions_of_one_source_record_in_a_vacancy_are_saved_once(
+    db_session: Session,
+    owner_records: dict[str, object],
+) -> None:
+    """Jooble вернул один id с разными фрагментами: сохранение не должно падать."""
+    _ = owner_records
+    short = _normalized_record(source_id="jooble", source_name="Jooble", external_id="j-1", title="Fahrer", city="Berlin")
+    full = dataclasses.replace(
+        short,
+        body_text="Fahrer Klasse B, Touren bundesweit mit Übernachtung.",
+        content_fingerprint="body-j-1-full",
+        raw_payload={"snippet": "full"},
+    )
+    item = _result_item(canonical_key="canonical-j", record=short, bucket="maybe", score=69)
+    item = dataclasses.replace(
+        item, canonical_group=dataclasses.replace(item.canonical_group, source_records=(short, full)),
+    )
+    result = SearchRunResult(
+        profile=SearchProfileContext(profile_label="Основной поиск", profile_source="saved"),
+        source_states=(),
+        results=(item,),
+        maybe_results=(item,),
+        total_raw_records=2,
+        total_normalized_records=2,
+        total_canonical_results=1,
+    )
+
+    search_run = SearchHistoryService().persist_search_result(db_session, result=result)
+    db_session.commit()
+    stored = tuple(db_session.execute(select(VacancySourceRecord)).scalars())
+
+    assert search_run is not None
+    assert len(stored) == 1
+    assert stored[0].raw_payload == {"snippet": "full"}

@@ -903,6 +903,7 @@ def test_long_haul_profile_sends_local_delivery_titles_to_irrelevant() -> None:
         "Beifahrer (m/w/d) für die Getränkeauslieferung",
         "Kurierfahrer für Pakete auf Minijob-Basis",
         "Transporterfahrer im Nahverkehr (m/w/d)",
+        "Pizzafahrer PKW - Domino's Neubrandenburg",
     ):
         _, bucket, _, negatives, hard_reject = _score_driver_b(title, "")
 

@@ -249,7 +249,7 @@ _LOCAL_DRIVING_TITLE_RE = re.compile(
     r"tagespflege\w*|behindert\w*|servicefahrer\w*|automatenbefull\w*|entrumpel\w*|fahrdienst\w*|"
     r"hoffahrer\w*|warenausgang\w*|verlader\w*|werttransport\w*|fahrlehrer\w*|revierfahrer\w*|"
     r"sicherheits\w*|bestatt\w*|verstorbenen\w*|baustellen\w*|burgerauto\w*|inklusion\w*|carsharing\w*|"
-    r"begleit\w*|hausnotruf\w*|vor\s+ort)\b"
+    r"begleit\w*|hausnotruf\w*|vor\s+ort|pizza\w*|lieferando|essenslieferung\w*|essen\s+auf\s+radern)\b"
 )
 # Правила маршрута, которые сами по себе говорят о местной развозке.
 _LOCAL_ROUTE_CODES = frozenset({

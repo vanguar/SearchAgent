@@ -154,6 +154,11 @@ class Settings:
     source_jooble_max_requests_per_run: int = field(
         default_factory=lambda: max(0, _env_int("SOURCE_JOOBLE_MAX_REQUESTS_PER_RUN", 30))
     )
+    # Сколько вакансий просить за один запрос. Квота считает запросы, а не
+    # вакансии: одна страница на 100 дешевле четырёх страниц по 25.
+    source_jooble_results_per_page: int = field(
+        default_factory=lambda: max(1, _env_int("SOURCE_JOOBLE_RESULTS_PER_PAGE", 100))
+    )
 
     # --- RemoteJobs.org ---
     source_remotejobs_enabled: bool = field(default_factory=lambda: _env_bool("SOURCE_REMOTEJOBS_ENABLED", True))

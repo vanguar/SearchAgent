@@ -87,3 +87,19 @@ def test_jooble_daily_quota_is_not_spent_by_one_long_plan():
 
     assert len(jooble.calls) == 5
     assert {call.query for call in ba.calls} >= set(planned)
+
+
+def test_quota_source_takes_one_page_per_plan_step():
+    adapters = [FullPageAdapter(source) for source in ("ba", "jooble")]
+    service = SearchService(
+        registry=SourceAdapterRegistry(adapters=adapters),
+        settings=Settings(search_max_pages=4, source_jooble_max_requests_per_run=50),
+    )
+    service.search(
+        search_input=SourceSearchInput(query="Fahrer", location="Berlin", page_size=1),
+        profile=replace(PROFILE, strict_match_mode="off"), enrich_with_llm=False,
+    )
+    ba, jooble = adapters
+
+    assert [call.page for call in jooble.calls] == [1]
+    assert Counter(call.page for call in ba.calls) == {1: 1, 2: 1, 3: 1, 4: 1}

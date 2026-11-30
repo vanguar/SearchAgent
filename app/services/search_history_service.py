@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time
 
 from sqlalchemy import and_, select
@@ -13,6 +13,7 @@ from app.db.models.profiles import SearchProfile
 from app.db.models.search import SearchRun, VacancyScore
 from app.db.models.vacancies import VacancyCanonical, VacancySourceRecord
 from app.db.session import SessionLocal
+from app.services.normalization_models import NormalizedVacancyRecord
 from app.services.search_models import SearchResultItem, SearchRunResult
 
 
@@ -200,7 +201,12 @@ class SearchHistoryService:
         canonical: VacancyCanonical,
         observed_at: datetime,
     ) -> None:
-        for source_record in item.canonical_group.source_records:
+        # Одна вакансия может держать несколько версий одной записи источника —
+        # тот же id с разным фрагментом текста (слияние хранит обе, чтобы не
+        # потерять найденное требование). В базе запись источника одна, поэтому
+        # сохраняется версия с самым полным текстом. Без этого второй INSERT того
+        # же (source_name, external_id) ронял сохранение всего поиска.
+        for source_record in _one_version_per_source_id(item.canonical_group.source_records):
             record = session.execute(
                 select(VacancySourceRecord)
                 .where(
@@ -251,6 +257,19 @@ class SearchHistoryService:
             if record is not None:
                 matched_records.append(record)
         return tuple(matched_records)
+
+
+def _one_version_per_source_id(
+    records: Sequence[NormalizedVacancyRecord],
+) -> tuple[NormalizedVacancyRecord, ...]:
+    """По одной записи на (источник, id) — с самым полным текстом, в исходном порядке."""
+    best: dict[tuple[str, str], NormalizedVacancyRecord] = {}
+    for record in records:
+        key = (record.source_name, record.external_id)
+        current = best.get(key)
+        if current is None or len(record.body_text or "") > len(current.body_text or ""):
+            best[key] = record
+    return tuple(best.values())
 
 
 def _pick_best_description(item: SearchResultItem) -> str | None:
